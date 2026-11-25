@@ -20,6 +20,10 @@
       "status": "present",
       "evidence": "Three read-only fixture sources baked into the image: /fixtures/documents, /fixtures/projects, /fixtures/media. The Snapshots page lists them as tester@kopia-tester sources; verify counts 3 distinct source paths."
     },
+    "media-fixture-contents": {
+      "status": "present",
+      "evidence": "`.tester-env-fixtures/media` holds exactly three files with pinned byte sizes: catalogue-export.csv (47 B), site-photo-loading-bay.txt (75 B) and warehouse-floorplan-hall-b.svg (562 B). `Dockerfile.tester-env` runs `COPY .tester-env-fixtures /fixtures`, so the runtime image has them under /fixtures/media, and tester-env-seed.sh snapshots /fixtures/media with --start-time '2026-02-17 18:30:00 UTC' (4th seeded snapshot, visible on the Snapshots page per browser_smoke 2026-11-25). Only the .svg name matches an `*.svg` rule, so that rule excludes exactly one file / 562 bytes."
+    },
     "seeded-snapshots": {
       "status": "present",
       "evidence": "Four CLI snapshots with pinned timestamps: documents 2026-02-03 09:15:00 UTC and 2026-03-03 09:15:00 UTC, projects 2026-02-10 14:00:00 UTC, media 2026-02-17 18:30:00 UTC. UI showed exactly these dates before any episode action; verify asserts 4 snapshots over 3 sources."
