@@ -111,3 +111,29 @@ from scratch. The image is kept (content-addressed tags may be shared; use
   repository-server mode plus a kopia client, so they are not browser-testable.
 - The React source lives in `github.com/kopia/htmlui`; this tree embeds a pinned
   build, so client-side-only mutants are out of scope here.
+
+## Fork Integration (2026-11-25)
+
+Canonical fork: <https://github.com/sma-rl-dev/kopia> (created with
+`gh repo fork https://github.com/kopia/kopia --org sma-rl-dev --remote=false`;
+`gh repo view` reports `isFork=true` with parent `kopia/kopia`, no
+personal-namespace fork).
+
+Branch `tester-env-baseline` = upstream `v0.23.1` commit
+`72ec08fd8edb86c67ed27099bf1b955e1f308ffa` plus the tooling commit (this file,
+`Dockerfile.tester-env`, `tester-env`, `tester-env-entrypoint.sh`,
+`tester-env-seed.sh`, `tester-env-seed.json`, `.tester-env-fixtures/`); no
+upstream source or build file is modified. The corpus submodule
+`apps/kopia` pins this branch.
+
+Fresh-checkout gate (run from `apps/kopia` on a spare port, no prior volumes):
+
+```bash
+IMAGE_TAG=tester-env-kopia:integrator-check RUN_ID=integrator PORT=51516 \
+  ./tester-env deploy   # warm-cache build + start, healthy in 5 s, 11.2 s total
+IMAGE_TAG=tester-env-kopia:integrator-check RUN_ID=integrator PORT=51516 \
+  ./tester-env verify   # 4 snapshots over 3 sources, keepLatest=10, /repo present
+```
+
+`deploy` and `verify` passed; `reset` removes only the `-integrator` container
+and `kopia-{config,repo,cache}-integrator` volumes and keeps the image.
