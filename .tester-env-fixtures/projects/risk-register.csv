@@ -1,0 +1,4 @@
+id,risk,owner,severity
+R-01,Legacy scanner firmware,ops,medium
+R-02,Single warehouse network link,infra,high
+R-03,Manual invoice reconciliation,finance,low

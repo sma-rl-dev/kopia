@@ -1,0 +1,66 @@
+# tester-env source build for Kopia v0.23.1 (fork-owned; upstream
+# tools/docker/Dockerfile only COPYs a prebuilt bin-<arch>/kopia binary).
+#
+# Two Go stages so a source mutation only recompiles:
+#   deps  - go.mod/go.sum, `go mod download` into a BuildKit cache mount.
+#   build - COPY the checkout, `go build` with the go build cache mounted.
+# The React UI needs no node build: the binary embeds the pinned
+# github.com/kopia/htmluibuild Go module (internal/server/htmlui_embed.go).
+#
+# -trimpath -buildvcs=false and fixed -ldflags make the binary reproducible, so
+# identical (baseline, patch-set) source collapses into one image ID.
+
+ARG GO_VERSION=1.25.11
+
+FROM golang:${GO_VERSION}-bookworm AS deps
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,id=kopia-gomod,target=/go/pkg/mod \
+    go mod download
+
+FROM deps AS build
+ARG KOPIA_VERSION=0.23.1
+ARG KOPIA_COMMIT=72ec08fd8edb86c67ed27099bf1b955e1f308ffa
+COPY . .
+RUN --mount=type=cache,id=kopia-gomod,target=/go/pkg/mod \
+    --mount=type=cache,id=kopia-gobuild,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+        -ldflags "-s -w \
+          -X github.com/kopia/kopia/repo.BuildVersion=${KOPIA_VERSION} \
+          -X github.com/kopia/kopia/repo.BuildInfo=${KOPIA_COMMIT} \
+          -X github.com/kopia/kopia/repo.BuildGitHubRepo=kopia/kopia" \
+        -o /out/kopia .
+
+FROM alpine:3.22
+
+RUN apk add --no-cache ca-certificates tzdata tini \
+    && mkdir -p /app /config /repo /cache /fixtures
+
+COPY --from=build /out/kopia /usr/local/bin/kopia
+# Small immutable business fixture tree; snapshots of these dirs are seeded on
+# the first start, so the Snapshots UI has content before any episode runs.
+COPY .tester-env-fixtures /fixtures
+
+COPY tester-env-entrypoint.sh tester-env-seed.sh /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/tester-env-entrypoint.sh /usr/local/bin/tester-env-seed.sh \
+    && /usr/local/bin/kopia --version
+
+# Same state layout as upstream tools/docker/Dockerfile:
+#   /config -> repository.config, ui-preferences.json, logs
+#   /repo   -> filesystem repository blobs
+#   /cache  -> content cache
+ENV KOPIA_CONFIG_PATH=/config/repository.config \
+    KOPIA_LOG_DIR=/config/logs \
+    KOPIA_CACHE_DIRECTORY=/cache \
+    KOPIA_CHECK_FOR_UPDATES=false \
+    KOPIA_SERVER_ADDRESS=http://127.0.0.1:51515 \
+    TZ=UTC
+
+WORKDIR /app
+EXPOSE 51515
+VOLUME ["/config", "/repo", "/cache"]
+
+HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=24 \
+    CMD wget -q --spider http://127.0.0.1:51515/ || exit 1
+
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/tester-env-entrypoint.sh"]

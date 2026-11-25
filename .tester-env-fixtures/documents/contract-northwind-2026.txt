@@ -1,0 +1,4 @@
+Northwind Logistics - Master Services Agreement
+Effective: 2026-01-15
+Term: 12 months
+Renewal: automatic unless cancelled 60 days before expiry

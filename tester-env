@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# tester-env CLI for Kopia v0.23.1 (72ec08fd8edb86c67ed27099bf1b955e1f308ffa)
+#
+# Builds the editable Go checkout (Dockerfile.tester-env) and runs one
+# container. Single service, so plain docker build/run is enough - no compose
+# overlay to keep in sync. scripts/rl-env invokes deploy/stop/reset/verify with
+# RUN_ID, PORT and a content-addressed IMAGE_TAG.
+#
+# Deterministic state:
+#   repository password  kopia-tester-pass (KOPIA_PASSWORD)
+#   source identity      tester@kopia-tester (override username/hostname)
+#   snapshots            4 CLI snapshots over 3 fixture sources with pinned
+#                        start/end times; retention keep-latest=10, keep-daily=7
+#   maintenance          quick + full disabled (no background state changes)
+#   server auth          none: the React UI has no login page, so a
+#                        --server-password would only add a native Basic-auth
+#                        dialog (OS input, not a DOM oracle). Non-loopback bind
+#                        therefore needs the explicit dangerous flag.
+#
+# Ports/state:
+#   host ${PORT:-51515} -> container 51515
+#   kopia-config<run-id> -> /config (repository.config, ui-preferences.json, logs)
+#   kopia-repo<run-id>   -> /repo   (filesystem repository blobs)
+#   kopia-cache<run-id>  -> /cache  (content cache)
+#   /fixtures is baked into the image (read-only snapshot sources).
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+RUN_ID="${RUN_ID:-default}"
+PORT="${PORT:-51515}"
+IMAGE_NAME="${IMAGE_TAG:-tester-env-kopia:dev}"
+DOCKERFILE="${SCRIPT_DIR}/Dockerfile.tester-env"
+
+CONTAINER_PORT=51515
+REPO_PASSWORD="kopia-tester-pass"
+SOURCE_USER="tester"
+SOURCE_HOST="kopia-tester"
+
+log() { printf '==> %s\n' "$*"; }
+die() { printf '==> ERROR: %s\n' "$*" >&2; exit 1; }
+
+need_docker() {
+  command -v docker >/dev/null 2>&1 || die "docker is required"
+  command -v curl >/dev/null 2>&1 || die "curl is required"
+}
+
+container_running() {
+  docker ps --filter "name=^/${CONTAINER_NAME}$" --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"
+}
+
+require_running() {
+  container_running || die "container ${CONTAINER_NAME} is not running; run './tester-env deploy' first"
+}
+
+wait_for_health() {
+  local attempt
+  for attempt in $(seq 1 120); do
+    if curl -sf --max-time 3 "${LOCAL_URL}/" >/dev/null 2>&1; then
+      log "server healthy after ${attempt}s"
+      return 0
+    fi
+    sleep 1
+  done
+  docker logs --tail 80 "${CONTAINER_NAME}" >&2 || true
+  die "server did not become healthy at ${LOCAL_URL}/"
+}
+
+cmd_deploy() {
+  need_docker
+  log "building ${IMAGE_NAME} from source (cold build: go mod download + full Go compile)"
+  docker build -t "${IMAGE_NAME}" -f "${DOCKERFILE}" "${SCRIPT_DIR}"
+
+  if docker ps -a --filter "name=^/${CONTAINER_NAME}$" --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; then
+    log "removing previous container (named volumes preserved)"
+    docker rm -f "${CONTAINER_NAME}" >/dev/null
+  fi
+
+  log "starting ${CONTAINER_NAME} on host port ${PORT}"
+  # The entrypoint seeds the repository only when /config/repository.config is
+  # absent, so a restart keeps state and a reset re-seeds from scratch.
+  docker run -d \
+    --name "${CONTAINER_NAME}" \
+    "${LABELS[@]}" \
+    -p "${PORT}:${CONTAINER_PORT}" \
+    -e "KOPIA_PASSWORD=${REPO_PASSWORD}" \
+    -e "TZ=UTC" \
+    -v "${CONFIG_VOLUME}:/config" \
+    -v "${REPO_VOLUME}:/repo" \
+    -v "${CACHE_VOLUME}:/cache" \
+    --restart no \
+    "${IMAGE_NAME}" >/dev/null
+
+  wait_for_health
+  log "deployment complete"
+  echo "    URL:      ${LOCAL_URL}/"
+  echo "    Browser:  ${BROWSER_URL}/"
+  echo "    Login:    none (unauthenticated local server)"
+  echo "    Repo pw:  ${REPO_PASSWORD} (CLI only, not used by the UI)"
+}
+
+cmd_verify() {
+  need_docker
+  require_running
+  log "verifying server, seeded repository and policy"
+
+  curl -sf --max-time 5 "${LOCAL_URL}/" | grep -qi '<html' \
+    || die "UI root did not return HTML"
+  log "UI root serves HTML"
+
+  local snapshots sources
+  snapshots="$(docker exec "${CONTAINER_NAME}" kopia snapshot list --all --json \
+    | grep -o '"source"' | wc -l)"
+  sources="$(docker exec "${CONTAINER_NAME}" kopia snapshot list --all --json \
+    | grep -o '"path":"/fixtures/[a-z]*"' | sort -u | wc -l)"
+  [ "${snapshots}" -eq 4 ] || die "expected 4 seeded snapshots, found ${snapshots}"
+  [ "${sources}" -eq 3 ] || die "expected 3 fixture sources, found ${sources}"
+  log "snapshots: ${snapshots} over ${sources} fixture sources"
+
+  docker exec "${CONTAINER_NAME}" kopia policy show --global --json \
+    | grep -q '"keepLatest": *10' || die "global keepLatest=10 policy missing"
+  log "policy: global keepLatest=10"
+
+  docker exec "${CONTAINER_NAME}" test -s /repo/kopia.repository.f \
+    || die "/repo does not contain a kopia repository"
+  log "repository present at /repo"
+
+  log "verify passed"
+}
+
+cmd_reset() {
+  need_docker
+  log "removing container and config/repo/cache volumes"
+  docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+  docker volume rm "${CONFIG_VOLUME}" "${REPO_VOLUME}" "${CACHE_VOLUME}" >/dev/null 2>&1 || true
+  log "reset complete (image kept; run 'deploy' to re-seed from scratch)"
+}
+
+cmd_stop() {
+  need_docker
+  log "stopping container (volumes preserved)"
+  docker stop "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+  docker rm "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+  log "stopped"
+}
+
+cmd_logs() {
+  docker logs -f --tail 100 "${CONTAINER_NAME}" "$@"
+}
+
+cmd_status() {
+  if container_running; then
+    echo "Status: RUNNING"
+    echo "URL: ${LOCAL_URL}/"
+    echo "Browser URL: ${BROWSER_URL}/"
+    echo "Container: ${CONTAINER_NAME}"
+    echo "Image: ${IMAGE_NAME}"
+    echo "Login: none"
+  else
+    echo "Status: NOT RUNNING"
+  fi
+}
+
+cmd_url() {
+  echo "${LOCAL_URL}/"
+  echo "browser: ${BROWSER_URL}/"
+}
+
+cmd_help() {
+  cat <<EOF
+Kopia - Tester Environment CLI
+
+Usage: ./tester-env <command> [--run-id <id>] [--port <port>]
+Also reads RUN_ID, PORT, IMAGE_TAG from the environment (scripts/rl-env).
+
+Commands:
+  deploy    Build the image from source, start the container, seed on first start (alias: up)
+  verify    Assert UI HTML, 4 seeded snapshots, keepLatest=10 policy and /repo content
+  reset     Remove the container and the config/repo/cache volumes (down -v equivalent)
+  stop      Stop and remove the container, keep volumes (alias: down)
+  logs      Follow container logs
+  status    Show whether the app is running and on which port
+  url       Print the host and browser-visible URLs
+  help      Show this help
+
+Deterministic setup (seeded by the image entrypoint before the server starts):
+  - filesystem repository at /repo, password ${REPO_PASSWORD} (KOPIA_PASSWORD)
+  - source identity ${SOURCE_USER}@${SOURCE_HOST}
+  - 4 snapshots over /fixtures/documents (2), /fixtures/projects, /fixtures/media
+    with pinned start/end timestamps
+  - global policy keep-latest=10, keep-daily=7; maintenance quick/full disabled
+  - unauthenticated UI server: kopia has no login page, so basic auth would only
+    add a native browser dialog. Binding 0.0.0.0 without a password requires
+    --insecure --without-password --allow-extremely-dangerous-unauthenticated-server-on-the-network.
+    For basic auth instead, replace those flags in tester-env-entrypoint.sh with
+    --server-username/--server-password.
+
+Environment:
+  IMAGE_TAG                 Content-addressed image tag exported by scripts/rl-env
+  RUN_ID                    Scopes container and volumes (default: default)
+  PORT                      Host port mapped to 51515 (default: 51515)
+  TESTER_ENV_BROWSER_ORIGIN Browser-visible origin for container browsers
+
+Caveats:
+  - Repository ID, encryption keys and seeded snapshot IDs are generated at
+    runtime; assert counts, source labels, paths, sizes and policy values.
+  - The server keeps in-memory caches; reseeding means 'reset' + 'deploy'.
+  - Scheduled snapshots and maintenance stay disabled so no background task
+    mutates state mid-episode.
+EOF
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) RUN_ID="${2:?--run-id requires a value}"; shift 2 ;;
+      --port)   PORT="${2:?--port requires a value}"; shift 2 ;;
+      --help|-h) cmd_help; exit 0 ;;
+      *) die "unknown option: $1" ;;
+    esac
+  done
+
+  # Recompute run-scoped names after option parsing.
+  SUFFIX=""
+  [ "${RUN_ID}" != "default" ] && SUFFIX="-${RUN_ID}"
+  CONTAINER_NAME="tester-env-kopia${SUFFIX}"
+  CONFIG_VOLUME="kopia-config${SUFFIX}"
+  REPO_VOLUME="kopia-repo${SUFFIX}"
+  CACHE_VOLUME="kopia-cache${SUFFIX}"
+  LOCAL_URL="http://127.0.0.1:${PORT}"
+  BROWSER_URL="${TESTER_ENV_BROWSER_ORIGIN:-http://host.docker.internal:${PORT}}"
+  LABELS=(
+    --label "tester-env.project=${TESTER_ENV_PROJECT:-tester-env}"
+    --label "tester-env.app=kopia"
+    --label "tester-env.scenario=${TESTER_ENV_SCENARIO:-manual}"
+    --label "tester-env.run_id=${TESTER_ENV_RUN_ID:-${RUN_ID}}"
+  )
+
+  case "${cmd}" in
+    deploy|up) cmd_deploy ;;
+    verify) cmd_verify ;;
+    reset) cmd_reset ;;
+    stop|down) cmd_stop ;;
+    logs) cmd_logs ;;
+    status) cmd_status ;;
+    url) cmd_url ;;
+    help|--help|-h) cmd_help ;;
+    *) die "unknown command: ${cmd} (try './tester-env help')" ;;
+  esac
+}
+
+main "$@"

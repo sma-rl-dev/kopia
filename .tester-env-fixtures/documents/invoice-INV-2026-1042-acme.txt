@@ -1,0 +1,5 @@
+ACME Industrial Supply
+Invoice INV-2026-1042
+Issued: 2026-02-02
+Amount due: 4180.00 EUR
+Payment terms: 30 days

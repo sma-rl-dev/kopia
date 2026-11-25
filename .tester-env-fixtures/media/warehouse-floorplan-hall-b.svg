@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <rect width="640" height="360" fill="#f7f7f7" stroke="#333"/>
+  <rect x="40" y="40" width="240" height="120" fill="#cfe3ff" stroke="#333"/>
+  <rect x="320" y="40" width="120" height="120" fill="#dff3d8" stroke="#333"/>
+  <text x="44" y="80" font-family="sans-serif" font-size="16">Receiving</text>
+  <text x="324" y="80" font-family="sans-serif" font-size="16">Packing</text>
+  <text x="40" y="200" font-family="sans-serif" font-size="14">Hall B - 1,240 sqm</text>
+</svg>

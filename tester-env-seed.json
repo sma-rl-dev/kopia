@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "app": "kopia",
+  "baseline": "v0.23.1 @ 72ec08fd8edb86c67ed27099bf1b955e1f308ffa",
+  "seed_command": "./tester-env deploy (first start runs tester-env-seed.sh inside the image; reseed = ./tester-env reset && ./tester-env deploy)",
+  "reset_command": "./tester-env reset (removes container + kopia-config/kopia-repo/kopia-cache volumes)",
+  "verify_command": "./tester-env verify",
+  "credentials": {
+    "ui": "none - server runs unauthenticated (no login page in kopia's UI)",
+    "repository_password": "kopia-tester-pass (KOPIA_PASSWORD, CLI only)",
+    "source_identity": "tester@kopia-tester",
+    "role": "local-repository single-user admin console; no per-user ACLs in this mode"
+  },
+  "requirements": {
+    "repository-filesystem": {
+      "status": "present",
+      "evidence": "Entrypoint runs `kopia repository create filesystem --path=/repo --override-username=tester --override-hostname=kopia-tester`. UI Repository page and GET /api/v1/repo/status report connected=true, storage=filesystem, description 'Repository in Filesystem: /repo'; verify asserts /repo/kopia.repository.f."
+    },
+    "seeded-sources": {
+      "status": "present",
+      "evidence": "Three read-only fixture sources baked into the image: /fixtures/documents, /fixtures/projects, /fixtures/media. The Snapshots page lists them as tester@kopia-tester sources; verify counts 3 distinct source paths."
+    },
+    "seeded-snapshots": {
+      "status": "present",
+      "evidence": "Four CLI snapshots with pinned timestamps: documents 2026-02-03 09:15:00 UTC and 2026-03-03 09:15:00 UTC, projects 2026-02-10 14:00:00 UTC, media 2026-02-17 18:30:00 UTC. UI showed exactly these dates before any episode action; verify asserts 4 snapshots over 3 sources."
+    },
+    "retention-policy": {
+      "status": "present",
+      "evidence": "`kopia policy set --global --keep-latest=10 --keep-daily=7`; Policies page shows keep-latest 10 / keep-daily 7 and verify greps '\"keepLatest\": 10' from `kopia policy show --global --json`."
+    },
+    "maintenance-disabled": {
+      "status": "present",
+      "evidence": "`kopia maintenance set --enable-quick=false --enable-full=false` runs before the first snapshot (so the automatic full maintenance first snapshot would otherwise trigger happens during seeding only). `kopia maintenance info --json` reports quick.enabled=false and full.enabled=false, owner tester@kopia-tester."
+    },
+    "browser-visible-state-change": {
+      "status": "present",
+      "evidence": "browser-checker 2026-11-25: New Snapshot of /fixtures/projects -> Snapshot Now created a visible 2026-11-25 snapshot row and a finished Task entry. This is the mutation-scenario-capable workflow; the seed itself needs no browser input."
+    },
+    "reset-restores-seed": {
+      "status": "present",
+      "evidence": "After the browser-created fifth snapshot, `./tester-env reset && ./tester-env deploy` re-seeded from empty volumes; `./tester-env verify` passed and `kopia snapshot list --all --json` again showed exactly 4 snapshots with the pinned 2026-02-03 / 2026-03-03 / 2026-02-10 / 2026-02-17 timestamps."
+    },
+    "no-background-state-change": {
+      "status": "present",
+      "evidence": "Scheduled snapshots are never configured, and quick/full maintenance are disabled, so no cron task mutates repository state during an episode. Repository refresh stays in-memory (refresh-interval default 4h)."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+Warehouse cutover plan
+Phase 1: inventory recount (Feb)
+Phase 2: scanner rollout (Mar)
+Phase 3: decommission legacy WMS (Apr)
