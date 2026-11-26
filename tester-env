@@ -128,6 +128,12 @@ cmd_verify() {
   log "verify passed"
 }
 
+cmd_seed() {
+  # scripts/rl-env runs reset -> deploy -> seed. The image entrypoint seeds the repository
+  # during deploy (see cmd_deploy), so there is nothing left to do at this stage.
+  log "seeding runs inside the container entrypoint during deploy; nothing to do"
+}
+
 cmd_reset() {
   need_docker
   log "removing container and config/repo/cache volumes"
@@ -175,6 +181,7 @@ Also reads RUN_ID, PORT, IMAGE_TAG from the environment (scripts/rl-env).
 
 Commands:
   deploy    Build the image from source, start the container, seed on first start (alias: up)
+  seed      No-op: the image entrypoint already seeded the repository during deploy
   verify    Assert UI HTML, 4 seeded snapshots, keepLatest=10 policy and /repo content
   reset     Remove the container and the config/repo/cache volumes (down -v equivalent)
   stop      Stop and remove the container, keep volumes (alias: down)
@@ -241,6 +248,7 @@ main() {
 
   case "${cmd}" in
     deploy|up) cmd_deploy ;;
+    seed) cmd_seed ;;
     verify) cmd_verify ;;
     reset) cmd_reset ;;
     stop|down) cmd_stop ;;
